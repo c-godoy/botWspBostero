@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panel de Administración - Los Bosteros de Santa Fe</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #4c63d2 0%, #6b73ff 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            font-weight: 300;
+        }
+        
+        .header p {
+            opacity: 0.9;
+            font-size: 1.1rem;
+        }
+        
+        .nav-tabs {
+            display: flex;
+            background: #f8f9fa;
+            border-bottom: 1px solid #e9ecef;
+        }
+        
+        .nav-tab {
+            flex: 1;
+            padding: 20px;
+            background: none;
+            border: none;
+            cursor: pointer;
+            font-size: 1.1rem;
+            font-weight: 500;
+            transition: all 0.3s ease;
+            color: #6c757d;
+        }
+        
+        .nav-tab.active {
+            background: white;
+            color: #4c63d2;
+            border-bottom: 3px solid #4c63d2;
+        }
+        
+        .nav-tab:hover {
+            background: #e9ecef;
+        }
+        
+        .tab-content {
+            display: none;
+            padding: 30px;
+        }
+        
+        .tab-content.active {
+            display: block;
+        }
+        
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 40px;
+        }
+        
+        .stat-card {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 25px;
+            border-radius: 15px;
+            text-align: center;
+            box-shadow: 0 10px 30px rgba(102, 126, 234, 0.3);
+        }
+        
+        .stat-card h3 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            font-weight: 300;
+        }
+        
+        .stat-card p {
+            opacity: 0.9;
+            font-size: 1.1rem;
+        }
+        
+        .form-group {
+            margin-bottom: 20px;
+        }
+        
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 500;
+            color: #495057;
+        }
+        
+        .form-group input,
+        .form-group select {
+            width: 100%;
+            padding: 12px 15px;
+            border: 2px solid #e9ecef;
+            border-radius: 10px;
+            font-size: 1rem;
+            transition: border-color 0.3s ease;
+        }
+        
+        .form-group input:focus,
+        .form-group select:focus {
+            outline: none;
+            border-color: #4c63d2;
+        }
+        
+        .btn {
+            background: linear-gradient(135deg, #4c63d2 0%, #6b73ff 100%);
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            border-radius: 10px;
+            font-size: 1rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: transform 0.2s ease;
+        }
+        
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(76, 99, 210, 0.4);
+        }
+        
+        .btn-danger {
+            background: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%);
+        }
+        
+        .table-container {
+            overflow-x: auto;
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+        }
+        
+        th, td {
+            padding: 15px;
+            text-align: left;
+            border-bottom: 1px solid #e9ecef;
+        }
+        
+        th {
+            background: #f8f9fa;
+            font-weight: 600;
+            color: #495057;
+        }
+        
+        tr:hover {
+            background: #f8f9fa;
+        }
+        
+        .status-badge {
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 500;
+        }
+        
+        .status-al-dia {
+            background: #d4edda;
+            color: #155724;
+        }
+        
+        .status-atrasado {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        
+        .chart-container {
+            width: 100%;
+            height: 400px;
+            margin: 20px 0;
+        }
+        
+        .alert {
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 10px;
+            border-left: 4px solid;
+        }
+        
+        .alert-success {
+            background: #d4edda;
+            color: #155724;
+            border-color: #28a745;
+        }
+        
+        .alert-danger {
+            background: #f8d7da;
+            color: #721c24;
+            border-color: #dc3545;
+        }
+        
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #6c757d;
+        }
+        
+        .spinner {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #4c63d2;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🏛️ Panel de Administración</h1>
+            <p>Gestión de Socios y Cuotas - Los Bosteros de Santa Fe</p>
+        </div>
+        
+        <div class="nav-tabs">
+            <button class="nav-tab active" onclick="showTab('dashboard')">📊 Dashboard</button>
+            <button class="nav-tab" onclick="showTab('socios')">👥 Socios</button>
+            <button class="nav-tab" onclick="showTab('pagos')">💰 Pagos</button>
+            <button class="nav-tab" onclick="showTab('nuevo-socio')">➕ Nuevo Socio</button>
+        </div>
+        
+        <!-- Dashboard Tab -->
+        <div id="dashboard" class="tab-content active">
+            <div class="stats-grid" id="stats-grid">
+                <div class="loading">
+                    <div class="spinner"></div>
+                    <p>Cargando estadísticas...</p>
+                </div>
+            </div>
+            
+            <div class="chart-container">
+                <canvas id="paymentsChart"></canvas>
+            </div>
+        </div>
+        
+        <!-- Socios Tab -->
+        <div id="socios" class="tab-content">
+            <h2>👥 Gestión de Socios</h2>
+            <div class="table-container">
+                <table id="socios-table">
+                    <thead>
+                        <tr>
+                            <th>N° Socio</th>
+                            <th>Nombre</th>
+                            <th>Teléfono</th>
+                            <th>Categoría</th>
+                            <th>Estado</th>
+                            <th>Deuda</th>
+                            <th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody id="socios-tbody">
+                        <tr>
+                            <td colspan="7" class="loading">
+                                <div class="spinner"></div>
+                                Cargando socios...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        
+        <!-- Pagos Tab -->
+        <div id="pagos" class="tab-content">
+            <h2>💰 Gestión de Pagos</h2>
+            <div class="table-container">
+                <table id="pagos-table">
+                    <thead>
+                        <tr>
+                            <th>Fecha</th>
+                            <th>Socio</th>
+                            <th>Monto</th>
+                            <th>Mes</th>
+                            <th>Método</th>
+                            <th>Estado</th>
+                            <th>Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody id="pagos-tbody">
+                        <tr>
+                            <td colspan="7" class="loading">
+                                <div class="spinner"></div>
+                                Cargando pagos...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        
+        <!-- Nuevo Socio Tab -->
+        <div id="nuevo-socio" class="tab-content">
+            <h2>➕ Agregar Nuevo Socio</h2>
+            <form id="nuevo-socio-form">
+                <div class="form-group">
+                    <label for="numero_socio">Número de Socio:</label>
+                    <input type="text" id="numero_socio" name="numero_socio" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="nombre">Nombre:</label>
+                    <input type="text" id="nombre" name="nombre" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="apellido">Apellido:</label>
+                    <input type="text" id="apellido" name="apellido" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="telefono">Teléfono (con código país):</label>
+                    <input type="tel" id="telefono" name="telefono" placeholder="+5491123456789" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="email">Email:</label>
+                    <input type="email" id="email" name="email">
+                </div>
+                
+                <div class="form-group">
+                    <label for="categoria_id">Categoría:</label>
+                    <select id="categoria_id" name="categoria_id" required>
+                        <option value="">Seleccionar categoría...</option>
+                    </select>
+                </div>
+                
+                <button type="submit" class="btn">Crear Socio</button>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        // Estado global
+        let socios = [];
+        let categorias = [];
+        let pagos = [];
+        
+        // Inicialización
+        document.addEventListener('DOMContentLoaded', function() {
+            loadInitialData();
+            setupFormHandler();
+        });
+        
+        // Cargar datos iniciales
+        async function loadInitialData() {
+            try {
+                await Promise.all([
+                    loadSocios(),
+                    loadCategorias(),
+                    loadPagos(),
+                    loadStats()
+                ]);
+                
+                renderSociosTable();
+                renderPagosTable();
+                populateCategoriaSelect();
+                renderPaymentsChart();
+                
+            } catch (error) {
+                console.error('Error cargando datos:', error);
+                showAlert('Error cargando los datos iniciales', 'danger');
+            }
+        }
+        
+        // API calls
+        async function loadSocios() {
+            const response = await fetch('/api/socios');
+            socios = await response.json();
+        }
+        
+        async function loadCategorias() {
+            const response = await fetch('/api/categorias');
+            if (response.ok) {
+                categorias = await response.json();
+            }
+        }
+        
+        async function loadPagos() {
+            const response = await fetch('/api/pagos');
+            if (response.ok) {
+                pagos = await response.json();
+            }
+        }
+        
+        async function loadStats() {
+            try {
+                const response = await fetch('/api/stats');
+                if (response.ok) {
+                    const stats = await response.json();
+                    renderStatsCards(stats);
+                }
+            } catch (error) {
+                console.error('Error loading stats:', error);
+            }
+        }
+        
+        // Renderizado
+        function renderStatsCards(stats = {}) {
+            const defaultStats = {
+                totalSocios: socios.length,
+                sociosAlDia: socios.filter(s => getSocioStatus(s.id) === 'al-dia').length,
+                sociosAtrasados: socios.filter(s => getSocioStatus(s.id) === 'atrasado').length,
+                recaudacionMes: pagos.filter(p => {
+                    const paymentDate = new Date(p.fecha_pago);
+                    const currentMonth = new Date().getMonth();
+                    return paymentDate.getMonth() === currentMonth;
+                }).reduce((sum, p) => sum + p.monto, 0)
+            };
+            
+            const finalStats = { ...defaultStats, ...stats };
+            
+            const statsGrid = document.getElementById('stats-grid');
+            statsGrid.innerHTML = `
+                <div class="stat-card">
+                    <h3>${finalStats.totalSocios}</h3>
+                    <p>Total Socios</p>
+                </div>
+                <div class="stat-card">
+                    <h3>${finalStats.sociosAlDia}</h3>
+                    <p>Socios al Día</p>
+                </div>
+                <div class="stat-card">
+                    <h3>${finalStats.sociosAtrasados}</h3>
+                    <p>Socios Atrasados</p>
+                </div>
+                <div class="stat-card">
+                    <h3>$${finalStats.recaudacionMes.toLocaleString()}</h3>
+                    <p>Recaudación del Mes</p>
+                </div>
+            `;
+        }
+        
+        function renderSociosTable() {
+            const tbody = document.getElementById('socios-tbody');
+            tbody.innerHTML = socios.map(socio => `
+                <tr>
+                    <td>${socio.numero_socio}</td>
+                    <td>${socio.nombre} ${socio.apellido}</td>
+                    <td>${socio.telefono}</td>
+                    <td>${socio.categoria_nombre || 'Sin categoría'}</td>
+                    <td>
+                        <span class="status-badge status-${getSocioStatus(socio.id)}">
+                            ${getSocioStatus(socio.id) === 'al-dia' ? 'Al día' : 'Atrasado'}
+                        </span>
+                    </td>
+                    <td>$${getSocioDeuda(socio.id).toLocaleString()}</td>
+                    <td>
+                        <button class="btn" onclick="enviarRecordatorio(${socio.id})">📱 Recordatorio</button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+        
+        function renderPagosTable() {
+            const tbody = document.getElementById('pagos-tbody');
+            tbody.innerHTML = pagos.slice(0, 20).map(pago => `
+                <tr>
+                    <td>${new Date(pago.fecha_pago).toLocaleDateString()}</td>
+                    <td>${pago.socio_nombre || 'N/A'}</td>
+                    <td>$${pago.monto.toLocaleString()}</td>
+                    <td>${pago.mes_correspondiente}</td>
+                    <td>${pago.metodo_pago || 'N/A'}</td>
+                    <td>
+                        <span class="status-badge ${pago.verificado ? 'status-al-dia' : 'status-atrasado'}">
+                            ${pago.verificado ? 'Verificado' : 'Pendiente'}
+                        </span>
+                    </td>
+                    <td>
+                        ${!pago.verificado ? `<button class="btn" onclick="verificarPago(${pago.id})">✅ Verificar</button>` : ''}
+                    </td>
+                </tr>
+            `).join('');
+        }
+        
+        // Utilidades
+        function getSocioStatus(socioId) {
+            // Lógica simplificada - en producción sería más compleja
+            const socioPayments = pagos.filter(p => p.socio_id === socioId && p.verificado);
+            const currentMonth = new Date().getMonth() + 1;
+            const currentYear = new Date().getFullYear();
+            const currentPeriod = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+            
+            return socioPayments.some(p => p.mes_correspondiente === currentPeriod) ? 'al-dia' : 'atrasado';
+        }
+        
+        function getSocioDeuda(socioId) {
+            const socio = socios.find(s => s.id === socioId);
+            if (!socio || socio.monto_cuota === 0) return 0;
+            
+            // Lógica simplificada
+            return getSocioStatus(socioId) === 'atrasado' ? socio.monto_cuota : 0;
+        }
+        
+        // Navegación entre tabs
+        function showTab(tabName) {
+            // Ocultar todos los tabs
+            document.querySelectorAll('.tab-content').forEach(tab => {
+                tab.classList.remove('active');
+            });
+            
+            // Desactivar todos los botones
+            document.querySelectorAll('.nav-tab').forEach(btn => {
+                btn.classList.remove('active');
+            });
+            
+            // Activar el tab seleccionado
+            document.getElementById(tabName).classList.add('active');
+            event.target.classList.add('active');
+        }
+        
+        // Configurar formulario
+        function setupFormHandler() {
+            document.getElementById('nuevo-socio-form').addEventListener('submit', async function(e) {
+                e.preventDefault();
+                
+                const formData = new FormData(e.target);
+                const socioData = Object.fromEntries(formData.entries());
+                
+                try {
+                    const response = await fetch('/api/socios', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(socioData)
+                    });
+                    
+                    if (response.ok) {
+                        showAlert('Socio creado exitosamente', 'success');
+                        e.target.reset();
+                        await loadSocios();
+                        renderSociosTable();
+                        renderStatsCards();
+                    } else {
+                        const error = await response.json();
+                        showAlert(error.message || 'Error creando el socio', 'danger');
+                    }
+                } catch (error) {
+                    showAlert('Error de conexión', 'danger');
+                }
+            });
+        }
+        
+        function populateCategoriaSelect() {
+            const select = document.getElementById('categoria_id');
+            select.innerHTML = '<option value="">Seleccionar categoría...</option>' +
+                categorias.map(cat => `<option value="${cat.id}">${cat.nombre} - $${cat.monto_cuota}</option>`).join('');
+        }
+        
+        // Funciones de acción
+        async function enviarRecordatorio(socioId) {
+            try {
+                const response = await fetch(`/api/socios/${socioId}/recordatorio`, {
+                    method: 'POST'
+                });
+                
+                if (response.ok) {
+                    showAlert('Recordatorio enviado', 'success');
+                } else {
+                    showAlert('Error enviando recordatorio', 'danger');
+                }
+            } catch (error) {
+                showAlert('Error de conexión', 'danger');
+            }
+        }
+        
+        async function verificarPago(pagoId) {
+            try {
+                const response = await fetch(`/api/pagos/${pagoId}/verificar`, {
+                    method: 'POST'
+                });
+                
+                if (response.ok) {
+                    showAlert('Pago verificado', 'success');
+                    await loadPagos();
+                    renderPagosTable();
+                    renderStatsCards();
+                } else {
+                    showAlert('Error verificando pago', 'danger');
+                }
+            } catch (error) {
+                showAlert('Error de conexión', 'danger');
+            }
+        }
+        
+        // Gráfico de pagos
+        function renderPaymentsChart() {
+            const ctx = document.getElementById('paymentsChart').getContext('2d');
+            
+            // Datos simplificados para el ejemplo
+            const monthlyPayments = {};
+            pagos.forEach(pago => {
+                const month = pago.mes_correspondiente;
+                monthlyPayments[month] = (monthlyPayments[month] || 0) + pago.monto;
+            });
+            
+            const labels = Object.keys(monthlyPayments).sort();
+            const data = labels.map(label => monthlyPayments[label]);
+            
+            new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Recaudación Mensual',
+                        data: data,
+                        borderColor: '#4c63d2',
+                        backgroundColor: 'rgba(76, 99, 210, 0.1)',
+                        tension: 0.4,
+                        fill: true
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            ticks: {
+                                callback: function(value) {
+                                    return '$' + value.toLocaleString();
+                                }
+                            }
+                        }
+                    },
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: 'Recaudación Mensual'
+                        }
+                    }
+                }
+            });
+        }
+        
+        // Utilidad para mostrar alertas
+        function showAlert(message, type = 'success') {
+            const alertDiv = document.createElement('div');
+            alertDiv.className = `alert alert-${type}`;
+            alertDiv.textContent = message;
+            
+            document.body.insertBefore(alertDiv, document.body.firstChild);
+            
+            setTimeout(() => {
+                alertDiv.remove();
+            }, 5000);
+        }
+    </script>
+</body>
+</html>
