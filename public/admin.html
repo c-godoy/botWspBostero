@@ -375,19 +375,19 @@
         </div>
     </div>
 
-    <script>
-        // Estado global
+     <script>
         let socios = [];
         let categorias = [];
         let pagos = [];
-        
-        // Inicialización
+        let sociosFiltrados = [];
+        let pagosFiltrados = [];
+
         document.addEventListener('DOMContentLoaded', function() {
             loadInitialData();
-            setupFormHandler();
+            setupFormHandlers();
+            setupSearchHandlers();
         });
-        
-        // Cargar datos iniciales
+
         async function loadInitialData() {
             try {
                 await Promise.all([
@@ -396,229 +396,25 @@
                     loadPagos(),
                     loadStats()
                 ]);
-                
+                sociosFiltrados = [...socios];
+                pagosFiltrados = [...pagos];
                 renderSociosTable();
                 renderPagosTable();
+                renderCategoriasTable();
                 populateCategoriaSelect();
                 renderPaymentsChart();
-                
-            } catch (error) {
-                console.error('Error cargando datos:', error);
-                showAlert('Error cargando los datos iniciales', 'danger');
-            }
-        }
-        
-        // API calls
-        async function loadSocios() {
-            const response = await fetch('/api/socios');
-            socios = await response.json();
-        }
-        
-        async function loadCategorias() {
-            const response = await fetch('/api/categorias');
-            if (response.ok) {
-                categorias = await response.json();
-            }
-        }
-        
-        async function loadPagos() {
-            const response = await fetch('/api/pagos');
-            if (response.ok) {
-                pagos = await response.json();
-            }
-        }
-        
-        async function loadStats() {
-            try {
-                const response = await fetch('/api/stats');
-                if (response.ok) {
-                    const stats = await response.json();
-                    renderStatsCards(stats);
-                }
-            } catch (error) {
-                console.error('Error loading stats:', error);
-            }
-        }
-        
-        // Renderizado
-        function renderStatsCards(stats = {}) {
-            const defaultStats = {
-                totalSocios: socios.length,
-                sociosAlDia: socios.filter(s => getSocioStatus(s.id) === 'al-dia').length,
-                sociosAtrasados: socios.filter(s => getSocioStatus(s.id) === 'atrasado').length,
-                recaudacionMes: pagos.filter(p => {
-                    const paymentDate = new Date(p.fecha_pago);
-                    const currentMonth = new Date().getMonth();
-                    return paymentDate.getMonth() === currentMonth;
-                }).reduce((sum, p) => sum + p.monto, 0)
-            };
-            
-            const finalStats = { ...defaultStats, ...stats };
-            
-            const statsGrid = document.getElementById('stats-grid');
-            statsGrid.innerHTML = `
-                <div class="stat-card">
-                    <h3>${finalStats.totalSocios}</h3>
-                    <p>Total Socios</p>
-                </div>
-                <div class="stat-card">
-                    <h3>${finalStats.sociosAlDia}</h3>
-                    <p>Socios al Día</p>
-                </div>
-                <div class="stat-card">
-                    <h3>${finalStats.sociosAtrasados}</h3>
-                    <p>Socios Atrasados</p>
-                </div>
-                <div class="stat-card">
-                    <h3>$${finalStats.recaudacionMes.toLocaleString()}</h3>
-                    <p>Recaudación del Mes</p>
-                </div>
-            `;
-        }
-        
-        function renderSociosTable() {
-            const tbody = document.getElementById('socios-tbody');
-            tbody.innerHTML = socios.map(socio => `
-                <tr>
-                    <td>${socio.numero_socio}</td>
-                    <td>${socio.nombre} ${socio.apellido}</td>
-                    <td>${socio.telefono}</td>
-                    <td>${socio.categoria_nombre || 'Sin categoría'}</td>
-                    <td>
-                        <span class="status-badge status-${getSocioStatus(socio.id)}">
-                            ${getSocioStatus(socio.id) === 'al-dia' ? 'Al día' : 'Atrasado'}
-                        </span>
-                    </td>
-                    <td>$${getSocioDeuda(socio.id).toLocaleString()}</td>
-                    <td>
-                        <button class="btn" onclick="enviarRecordatorio(${socio.id})">📱 Recordatorio</button>
-                    </td>
-                </tr>
-            `).join('');
-        }
-        
-        function renderPagosTable() {
-            const tbody = document.getElementById('pagos-tbody');
-            tbody.innerHTML = pagos.slice(0, 20).map(pago => `
-                <tr>
-                    <td>${new Date(pago.fecha_pago).toLocaleDateString()}</td>
-                    <td>${pago.socio_nombre || 'N/A'}</td>
-                    <td>$${pago.monto.toLocaleString()}</td>
-                    <td>${pago.mes_correspondiente}</td>
-                    <td>${pago.metodo_pago || 'N/A'}</td>
-                    <td>
-                        <span class="status-badge ${pago.verificado ? 'status-al-dia' : 'status-atrasado'}">
-                            ${pago.verificado ? 'Verificado' : 'Pendiente'}
-                        </span>
-                    </td>
-                    <td>
-                        ${!pago.verificado ? `<button class="btn" onclick="verificarPago(${pago.id})">✅ Verificar</button>` : ''}
-                    </td>
-                </tr>
-            `).join('');
-        }
-        
-        // Utilidades
-        function getSocioStatus(socioId) {
-            // Lógica simplificada - en producción sería más compleja
-            const socioPayments = pagos.filter(p => p.socio_id === socioId && p.verificado);
-            const currentMonth = new Date().getMonth() + 1;
-            const currentYear = new Date().getFullYear();
-            const currentPeriod = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
-            
-            return socioPayments.some(p => p.mes_correspondiente === currentPeriod) ? 'al-dia' : 'atrasado';
-        }
-        
-        function getSocioDeuda(socioId) {
-            const socio = socios.find(s => s.id === socioId);
-            if (!socio || socio.monto_cuota === 0) return 0;
-            
-            // Lógica simplificada
-            return getSocioStatus(socioId) === 'atrasado' ? socio.monto_cuota : 0;
-        }
-        
-        // Navegación entre tabs
-        function showTab(tabName) {
-            // Ocultar todos los tabs
-            document.querySelectorAll('.tab-content').forEach(tab => {
-                tab.classList.remove('active');
-            });
-            
-            // Desactivar todos los botones
-            document.querySelectorAll('.nav-tab').forEach(btn => {
-                btn.classList.remove('active');
-            });
-            
-            // Activar el tab seleccionado
-            document.getElementById(tabName).classList.add('active');
-            event.target.classList.add('active');
-        }
-        
-        // Configurar formulario
-        function setupFormHandler() {
-            document.getElementById('nuevo-socio-form').addEventListener('submit', async function(e) {
-                e.preventDefault();
-                
-                const formData = new FormData(e.target);
-                const socioData = Object.fromEntries(formData.entries());
-                
-                try {
-                    const response = await fetch('/api/socios', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify(socioData)
-                    });
-                    
-                    if (response.ok) {
-                        showAlert('Socio creado exitosamente', 'success');
-                        e.target.reset();
-                        await loadSocios();
-                        renderSociosTable();
-                        renderStatsCards();
-                    } else {
-                        const error = await response.json();
-                        showAlert(error.message || 'Error creando el socio', 'danger');
-                    }
-                } catch (error) {
-                    showAlert('Error de conexión', 'danger');
-                }
-            });
-        }
-        
-        function populateCategoriaSelect() {
-            const select = document.getElementById('categoria_id');
-            select.innerHTML = '<option value="">Seleccionar categoría...</option>' +
-                categorias.map(cat => `<option value="${cat.id}">${cat.nombre} - $${cat.monto_cuota}</option>`).join('');
-        }
-        
-        // Funciones de acción
-        async function enviarRecordatorio(socioId) {
-            try {
-                const response = await fetch(`/api/socios/${socioId}/recordatorio`, {
-                    method: 'POST'
-                });
-                
-                if (response.ok) {
-                    showAlert('Recordatorio enviado', 'success');
-                } else {
-                    showAlert('Error enviando recordatorio', 'danger');
-                }
             } catch (error) {
                 showAlert('Error de conexión', 'danger');
             }
         }
-        
+
         async function verificarPago(pagoId) {
             try {
-                const response = await fetch(`/api/pagos/${pagoId}/verificar`, {
-                    method: 'POST'
-                });
-                
+                const response = await fetch(`/api/pagos/${pagoId}/verificar`, { method: 'POST' });
                 if (response.ok) {
                     showAlert('Pago verificado', 'success');
                     await loadPagos();
+                    pagosFiltrados = [...pagos];
                     renderPagosTable();
                     renderStatsCards();
                 } else {
@@ -628,68 +424,104 @@
                 showAlert('Error de conexión', 'danger');
             }
         }
-        
-        // Gráfico de pagos
+
+        async function enviarRecordatorio(socioId) {
+            try {
+                const response = await fetch(`/api/socios/${socioId}/recordatorio`, { method: 'POST' });
+                if (response.ok) {
+                    showAlert('Recordatorio enviado', 'success');
+                } else {
+                    showAlert('Error enviando recordatorio', 'danger');
+                }
+            } catch (error) {
+                showAlert('Error de conexión', 'danger');
+            }
+        }
+
         function renderPaymentsChart() {
             const ctx = document.getElementById('paymentsChart').getContext('2d');
-            
-            // Datos simplificados para el ejemplo
             const monthlyPayments = {};
+            const monthlyCount = {};
+
             pagos.forEach(pago => {
-                const month = pago.mes_correspondiente;
-                monthlyPayments[month] = (monthlyPayments[month] || 0) + pago.monto;
+                if (pago.verificado) {
+                    const month = pago.mes_correspondiente;
+                    monthlyPayments[month] = (monthlyPayments[month] || 0) + pago.monto;
+                    monthlyCount[month] = (monthlyCount[month] || 0) + 1;
+                }
             });
-            
-            const labels = Object.keys(monthlyPayments).sort();
-            const data = labels.map(label => monthlyPayments[label]);
-            
+
+            const labels = Object.keys(monthlyPayments).sort().slice(-12);
+            const dataRecaudacion = labels.map(label => monthlyPayments[label] || 0);
+            const dataCantidad = labels.map(label => monthlyCount[label] || 0);
+
             new Chart(ctx, {
                 type: 'line',
                 data: {
-                    labels: labels,
-                    datasets: [{
-                        label: 'Recaudación Mensual',
-                        data: data,
-                        borderColor: '#4c63d2',
-                        backgroundColor: 'rgba(76, 99, 210, 0.1)',
-                        tension: 0.4,
-                        fill: true
-                    }]
+                    labels: labels.map(label => {
+                        const [year, month] = label.split('-');
+                        const date = new Date(year, month - 1);
+                        return date.toLocaleDateString('es-AR', { month: 'short', year: '2-digit' });
+                    }),
+                    datasets: [
+                        {
+                            label: 'Recaudación ($)',
+                            data: dataRecaudacion,
+                            borderColor: '#667eea',
+                            backgroundColor: 'rgba(102, 126, 234, 0.1)',
+                            tension: 0.4,
+                            fill: true,
+                            yAxisID: 'y'
+                        },
+                        {
+                            label: 'Cantidad de Pagos',
+                            data: dataCantidad,
+                            borderColor: '#764ba2',
+                            backgroundColor: 'rgba(118, 75, 162, 0.1)',
+                            tension: 0.4,
+                            fill: false,
+                            yAxisID: 'y1'
+                        }
+                    ]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
                     scales: {
+                        x: {
+                            display: true,
+                            title: { display: true, text: 'Mes' }
+                        },
                         y: {
-                            beginAtZero: true,
+                            type: 'linear',
+                            display: true,
+                            position: 'left',
+                            title: { display: true, text: 'Recaudación ($)' },
                             ticks: {
                                 callback: function(value) {
-                                    return '$' + value.toLocaleString();
+                                    return value.toLocaleString();
                                 }
                             }
+                        },
+                        y1: {
+                            type: 'linear',
+                            display: true,
+                            position: 'right',
+                            title: { display: true, text: 'Cantidad de Pagos' },
+                            grid: { drawOnChartArea: false }
                         }
                     },
                     plugins: {
                         title: {
                             display: true,
-                            text: 'Recaudación Mensual'
-                        }
+                            text: 'Evolución de Pagos y Recaudación',
+                            font: { size: 16, weight: 'bold' }
+                        },
+                        legend: { display: true, position: 'top' }
                     }
                 }
             });
-        }
-        
-        // Utilidad para mostrar alertas
-        function showAlert(message, type = 'success') {
-            const alertDiv = document.createElement('div');
-            alertDiv.className = `alert alert-${type}`;
-            alertDiv.textContent = message;
-            
-            document.body.insertBefore(alertDiv, document.body.firstChild);
-            
-            setTimeout(() => {
-                alertDiv.remove();
-            }, 5000);
         }
     </script>
 </body>

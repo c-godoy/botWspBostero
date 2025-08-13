@@ -1,94 +1,147 @@
+// server.js
 const express = require('express');
 const twilio = require('twilio');
-const sqlite3 = require('sqlite3').verbose();
+const { Pool } = require('pg');
 const path = require('path');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
 require('dotenv').config();
 
 const app = express();
+
+// Middleware de seguridad
+app.use(helmet({
+    contentSecurityPolicy: false // Para permitir inline styles en admin (si sirves HTML)
+}));
+app.use(cors());
+app.use(morgan('combined'));
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 
 // Configuración de Twilio
 const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
-// Configuración de base de datos
-const db = new sqlite3.Database('./asociacion.db');
+// Configuración de base de datos PostgreSQL
+const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
+    max: 20,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 2000,
+});
 
-// Inicializar base de datos
-function initializeDatabase() {
-    // Tabla de categorías
-    db.run(`
-        CREATE TABLE IF NOT EXISTS categorias (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nombre TEXT NOT NULL UNIQUE,
-            monto_cuota DECIMAL(10,2) NOT NULL,
-            descripcion TEXT,
-            activa BOOLEAN DEFAULT 1,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    `);
+// Health check endpoint
+app.get('/health', (req, res) => {
+    res.status(200).json({ 
+        status: 'OK', 
+        timestamp: new Date().toISOString(),
+        environment: process.env.NODE_ENV 
+    });
+});
 
-    // Tabla de socios
-    db.run(`
-        CREATE TABLE IF NOT EXISTS socios (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            numero_socio TEXT UNIQUE NOT NULL,
-            nombre TEXT NOT NULL,
-            apellido TEXT NOT NULL,
-            telefono TEXT UNIQUE NOT NULL,
-            email TEXT,
-            categoria_id INTEGER,
-            activo BOOLEAN DEFAULT 1,
-            fecha_ingreso DATETIME DEFAULT CURRENT_TIMESTAMP,
-            notas TEXT,
-            FOREIGN KEY (categoria_id) REFERENCES categorias (id)
-        )
-    `);
+// ---------- Inicialización de BD ----------
+async function initializeDatabase() {
+    const client = await pool.connect();
+    try {
+        console.log('Conectando a la base de datos...');
+        
+        // Tabla de categorías
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS categorias (
+                id SERIAL PRIMARY KEY,
+                nombre VARCHAR(255) NOT NULL UNIQUE,
+                monto_cuota DECIMAL(10,2) NOT NULL,
+                descripcion TEXT,
+                activa BOOLEAN DEFAULT TRUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        `);
 
-    // Tabla de pagos
-    db.run(`
-        CREATE TABLE IF NOT EXISTS pagos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            socio_id INTEGER NOT NULL,
-            monto DECIMAL(10,2) NOT NULL,
-            fecha_pago DATETIME DEFAULT CURRENT_TIMESTAMP,
-            mes_correspondiente TEXT NOT NULL, -- formato YYYY-MM
-            metodo_pago TEXT, -- transferencia, efectivo, etc.
-            numero_comprobante TEXT,
-            observaciones TEXT,
-            verificado BOOLEAN DEFAULT 0,
-            FOREIGN KEY (socio_id) REFERENCES socios (id)
-        )
-    `);
+        // Tabla de socios
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS socios (
+                id SERIAL PRIMARY KEY,
+                numero_socio VARCHAR(50) UNIQUE NOT NULL,
+                nombre VARCHAR(255) NOT NULL,
+                apellido VARCHAR(255) NOT NULL,
+                telefono VARCHAR(20) UNIQUE NOT NULL,
+                email VARCHAR(255),
+                categoria_id INTEGER REFERENCES categorias(id),
+                activo BOOLEAN DEFAULT TRUE,
+                fecha_ingreso TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                notas TEXT
+            )
+        `);
 
-    // Tabla de conversaciones (para mantener estado del bot)
-    db.run(`
-        CREATE TABLE IF NOT EXISTS conversaciones (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telefono TEXT NOT NULL,
-            estado TEXT DEFAULT 'inicial',
-            data TEXT, -- JSON con datos temporales
-            ultimo_mensaje DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    `);
+        // Tabla de pagos
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS pagos (
+                id SERIAL PRIMARY KEY,
+                socio_id INTEGER NOT NULL REFERENCES socios(id),
+                monto DECIMAL(10,2) NOT NULL DEFAULT 0,
+                fecha_pago TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                mes_correspondiente VARCHAR(7) NOT NULL,
+                metodo_pago VARCHAR(100),
+                numero_comprobante VARCHAR(100),
+                observaciones TEXT,
+                verificado BOOLEAN DEFAULT FALSE
+            )
+        `);
 
-    // Crear índice para la columna telefono
-    db.run(`
-    CREATE INDEX IF NOT EXISTS idx_telefono ON conversaciones (telefono)
-    `);
+        // Tabla de conversaciones
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS conversaciones (
+                id SERIAL PRIMARY KEY,
+                telefono VARCHAR(20) NOT NULL UNIQUE,
+                estado VARCHAR(50) DEFAULT 'inicial',
+                data TEXT,
+                ultimo_mensaje TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        `);
 
-    // Insertar categorías por defecto
-    db.run(`
-        INSERT OR IGNORE INTO categorias (nombre, monto_cuota, descripcion) VALUES 
-        ('Socio Activo', 5000.00, 'Socio con todos los beneficios'),
-        ('Socio Adherente', 3000.00, 'Socio con beneficios limitados'),
-        ('Socio Honorario', 0.00, 'Socio exento de cuota')
-    `);
+        // Tabla de solicitudes (para prórrogas y consultas)
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS solicitudes (
+                id SERIAL PRIMARY KEY,
+                socio_id INTEGER NOT NULL REFERENCES socios(id),
+                tipo VARCHAR(50) NOT NULL, -- 'prorroga', 'consulta', 'pago'
+                mensaje TEXT NOT NULL,
+                estado VARCHAR(50) DEFAULT 'pendiente', -- 'pendiente', 'procesada', 'resuelta'
+                fecha_solicitud TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                fecha_respuesta TIMESTAMP,
+                respuesta TEXT
+            )
+        `);
 
-    console.log('Base de datos inicializada correctamente');
+        // Crear índices
+        await client.query(`
+            CREATE INDEX IF NOT EXISTS idx_telefono ON conversaciones (telefono);
+            CREATE INDEX IF NOT EXISTS idx_socio_id ON pagos (socio_id);
+            CREATE INDEX IF NOT EXISTS idx_mes_correspondiente ON pagos (mes_correspondiente);
+            CREATE INDEX IF NOT EXISTS idx_solicitudes_socio ON solicitudes (socio_id);
+            CREATE INDEX IF NOT EXISTS idx_solicitudes_estado ON solicitudes (estado);
+        `);
+
+        // Insertar categorías por defecto
+        await client.query(`
+            INSERT INTO categorias (nombre, monto_cuota, descripcion) VALUES 
+            ('Socio Activo', 5000.00, 'Socio con todos los beneficios'),
+            ('Socio Adherente', 3000.00, 'Socio con beneficios limitados'),
+            ('Socio Honorario', 0.00, 'Socio exento de cuota')
+            ON CONFLICT (nombre) DO NOTHING
+        `);
+
+        console.log('✅ Base de datos PostgreSQL inicializada correctamente');
+    } catch (error) {
+        console.error('❌ Error inicializando base de datos:', error);
+        throw error;
+    } finally {
+        client.release();
+    }
 }
 
-// Estados del bot
+// ---------- Estados del bot ----------
 const ESTADOS = {
     INICIAL: 'inicial',
     ESPERANDO_COMPROBANTE: 'esperando_comprobante',
@@ -96,36 +149,49 @@ const ESTADOS = {
     CONSULTANDO_DEUDA: 'consultando_deuda'
 };
 
-// Función para obtener socio por teléfono
-function getSocioPorTelefono(telefono) {
-    return new Promise((resolve, reject) => {
+// ---------- Helpers de BD ----------
+async function getSocioPorTelefono(telefono) {
+    const client = await pool.connect();
+    try {
         const query = `
             SELECT s.*, c.nombre as categoria_nombre, c.monto_cuota
             FROM socios s
             LEFT JOIN categorias c ON s.categoria_id = c.id
-            WHERE s.telefono = ? AND s.activo = 1
+            WHERE s.telefono = $1 AND s.activo = true
         `;
-        db.get(query, [telefono], (err, row) => {
-            if (err) reject(err);
-            else resolve(row);
-        });
-    });
+        const result = await client.query(query, [telefono]);
+        return result.rows[0];
+    } finally {
+        client.release();
+    }
 }
 
-// Función para obtener deuda pendiente
-function getDeudaPendiente(socioId) {
-    return new Promise((resolve, reject) => {
+async function getSocioPorId(socioId) {
+    const client = await pool.connect();
+    try {
+        const query = `
+            SELECT s.*, c.nombre as categoria_nombre, c.monto_cuota
+            FROM socios s
+            LEFT JOIN categorias c ON s.categoria_id = c.id
+            WHERE s.id = $1 AND s.activo = true
+        `;
+        const result = await client.query(query, [socioId]);
+        return result.rows[0];
+    } finally {
+        client.release();
+    }
+}
+
+async function getDeudaPendiente(socioId) {
+    const client = await pool.connect();
+    try {
         const query = `
             WITH meses_requeridos AS (
                 SELECT 
-                    strftime('%Y-%m', date('now', '-' || (seq-1) || ' months')) as mes
-                FROM (
-                    SELECT 0 as seq UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION 
-                    SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION 
-                    SELECT 8 UNION SELECT 9 UNION SELECT 10 UNION SELECT 11
-                ) 
-                WHERE date('now', '-' || (seq-1) || ' months') >= 
-                      (SELECT fecha_ingreso FROM socios WHERE id = ?)
+                    TO_CHAR(DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month' * generate_series), 'YYYY-MM') as mes
+                FROM generate_series(0, 11) 
+                WHERE DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month' * generate_series) >= 
+                      DATE_TRUNC('month', (SELECT fecha_ingreso FROM socios WHERE id = $1))
             )
             SELECT 
                 mr.mes,
@@ -133,56 +199,74 @@ function getDeudaPendiente(socioId) {
                 s.numero_socio,
                 c.monto_cuota
             FROM meses_requeridos mr
-            LEFT JOIN pagos p ON p.mes_correspondiente = mr.mes AND p.socio_id = ?
-            LEFT JOIN socios s ON s.id = ?
+            LEFT JOIN pagos p ON p.mes_correspondiente = mr.mes AND p.socio_id = $1 AND p.verificado = true
+            LEFT JOIN socios s ON s.id = $1
             LEFT JOIN categorias c ON s.categoria_id = c.id
             ORDER BY mr.mes DESC
         `;
-        db.all(query, [socioId, socioId, socioId], (err, rows) => {
-            if (err) reject(err);
-            else resolve(rows);
-        });
-    });
+        const result = await client.query(query, [socioId]);
+        return result.rows;
+    } finally {
+        client.release();
+    }
 }
 
-// Función para actualizar estado de conversación
-function actualizarEstadoConversacion(telefono, estado, data = null) {
-    return new Promise((resolve, reject) => {
+async function actualizarEstadoConversacion(telefono, estado, data = null) {
+    const client = await pool.connect();
+    try {
         const query = `
-            INSERT OR REPLACE INTO conversaciones (telefono, estado, data, ultimo_mensaje)
-            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO conversaciones (telefono, estado, data, ultimo_mensaje)
+            VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+            ON CONFLICT (telefono) DO UPDATE SET
+                estado = EXCLUDED.estado,
+                data = EXCLUDED.data,
+                ultimo_mensaje = EXCLUDED.ultimo_mensaje
         `;
-        db.run(query, [telefono, estado, data ? JSON.stringify(data) : null], (err) => {
-            if (err) reject(err);
-            else resolve();
-        });
-    });
+        await client.query(query, [telefono, estado, data ? JSON.stringify(data) : null]);
+    } finally {
+        client.release();
+    }
 }
 
-// Función para obtener estado de conversación
-function getEstadoConversacion(telefono) {
-    return new Promise((resolve, reject) => {
-        const query = `SELECT * FROM conversaciones WHERE telefono = ?`;
-        db.get(query, [telefono], (err, row) => {
-            if (err) reject(err);
-            else resolve(row || { estado: ESTADOS.INICIAL, data: null });
-        });
-    });
+async function getEstadoConversacion(telefono) {
+    const client = await pool.connect();
+    try {
+        const query = `SELECT * FROM conversaciones WHERE telefono = $1`;
+        const result = await client.query(query, [telefono]);
+        return result.rows[0] || { estado: ESTADOS.INICIAL, data: null };
+    } finally {
+        client.release();
+    }
 }
 
-// Función para generar menú principal
+async function registrarSolicitud(socioId, tipo, mensaje) {
+    const client = await pool.connect();
+    try {
+        const query = `
+            INSERT INTO solicitudes (socio_id, tipo, mensaje)
+            VALUES ($1, $2, $3)
+            RETURNING id
+        `;
+        const result = await client.query(query, [socioId, tipo, mensaje]);
+        return result.rows[0].id;
+    } finally {
+        client.release();
+    }
+}
+
+// ---------- Mensajes / UI del bot ----------
 function generarMenuPrincipal(socio, deudaPendiente) {
     const mesesPendientes = deudaPendiente.filter(d => d.estado === 'pendiente').length;
     const totalDeuda = mesesPendientes * (socio.monto_cuota || 0);
 
-    let mensaje = `🏛️ *Asociación Civil*\n\n`;
+    let mensaje = `🏛️ *${process.env.ASSOCIATION_NAME || 'Los Bosteros de Santa Fe'}*\n\n`;
     mensaje += `Hola *${socio.nombre} ${socio.apellido}*\n`;
     mensaje += `Socio N° ${socio.numero_socio}\n`;
     mensaje += `Categoría: ${socio.categoria_nombre}\n\n`;
 
     if (mesesPendientes > 0) {
         mensaje += `⚠️ Tienes *${mesesPendientes} mes(es)* pendiente(s)\n`;
-        mensaje += `💰 Total adeudado: $${totalDeuda.toLocaleString()}\n\n`;
+        mensaje += `💰 Total adeudado: $${Number(totalDeuda).toLocaleString('es-AR')}\n\n`;
     } else {
         mensaje += `✅ ¡Estás al día con tus pagos!\n\n`;
     }
@@ -198,18 +282,22 @@ function generarMenuPrincipal(socio, deudaPendiente) {
     return mensaje;
 }
 
-// Webhook de Twilio
+// ---------- Webhook de Twilio ----------
 app.post('/webhook', async (req, res) => {
     try {
         const { Body: mensaje, From: telefono } = req.body;
-        const numeroLimpio = telefono.replace('whatsapp:', '');
+        const numeroLimpio = (telefono || '').replace('whatsapp:', '');
+
+        console.log(`📱 Mensaje recibido de ${numeroLimpio}: ${mensaje}`);
 
         // Obtener socio
         const socio = await getSocioPorTelefono(numeroLimpio);
         if (!socio) {
             await enviarMensaje(telefono,
-                '❌ No encontré tu número en nuestra base de socios.\n\n' +
-                'Por favor contacta a administración para registrarte o actualizar tu información.'
+                `❌ No encontré tu número en nuestra base de socios.\n\n` +
+                `Por favor contacta a administración:\n` +
+                `📞 ${process.env.CONTACT_PHONE || '-'}\n` +
+                `📧 ${process.env.CONTACT_EMAIL || '-'}`
             );
             return res.status(200).send();
         }
@@ -234,8 +322,8 @@ app.post('/webhook', async (req, res) => {
 
         res.status(200).send();
     } catch (error) {
-        console.error('Error en webhook:', error);
-        res.status(500).send();
+        console.error('❌ Error en webhook:', error);
+        res.status(500).json({ error: 'Error interno del servidor' });
     }
 });
 
@@ -243,16 +331,16 @@ async function manejarMenuPrincipal(socio, telefono, mensaje) {
     const deudaPendiente = await getDeudaPendiente(socio.id);
     const numeroLimpio = telefono.replace('whatsapp:', '');
 
-    switch (mensaje.trim()) {
+    switch ((mensaje || '').trim()) {
         case '1':
             await actualizarEstadoConversacion(numeroLimpio, ESTADOS.ESPERANDO_COMPROBANTE);
             await enviarMensaje(telefono,
                 '📄 *Registro de Pago*\n\n' +
                 'Por favor envía:\n\n' +
-                '1. Foto del comprobante de pago\n' +
+                '1. Foto del comprobante de pago (si corresponde)\n' +
                 '2. Número de transacción (si aplica)\n' +
-                '3. Mes al que corresponde el pago\n\n' +
-                'Ejemplo: "Pago de Marzo 2024, Transfer. N° 123456"'
+                '3. Mes al que corresponde el pago (formato YYYY-MM)\n\n' +
+                'Ejemplo: "Pago de 2024-03, Transfer. N° 123456"'
             );
             break;
 
@@ -265,7 +353,7 @@ async function manejarMenuPrincipal(socio, telefono, mensaje) {
             await enviarMensaje(telefono,
                 '⏰ *Solicitud de Prórroga*\n\n' +
                 'Explícanos brevemente tu situación y hasta qué fecha necesitas la prórroga.\n\n' +
-                'Tu solicitud será revisada por administración.'
+                'Tu solicitud será revisada por administración en las próximas 24-48 horas.'
             );
             break;
 
@@ -275,11 +363,11 @@ async function manejarMenuPrincipal(socio, telefono, mensaje) {
 
         case '5':
             await enviarMensaje(telefono,
-                '💬 *Contacto con Administración*\n\n' +
-                '📞 Teléfono: +54 11 1234-5678\n' +
-                '📧 Email: admin@asociacion.org\n' +
-                '🏢 Oficina: Lun-Vie 9:00-17:00\n\n' +
-                'También puedes escribir aquí tu consulta y la reenviaremos al equipo administrativo.'
+                `💬 *Contacto con Administración*\n\n` +
+                `📞 Teléfono: ${process.env.CONTACT_PHONE || '-'}\n` +
+                `📧 Email: ${process.env.CONTACT_EMAIL || '-'}\n` +
+                `🕘 Horario: ${process.env.OFFICE_HOURS || '-'}\n\n` +
+                `También puedes escribir aquí tu consulta y la reenviaremos al equipo administrativo.`
             );
             break;
 
@@ -290,280 +378,157 @@ async function manejarMenuPrincipal(socio, telefono, mensaje) {
     }
 }
 
-async function mostrarDetalleDeuda(socio, telefono, deudaPendiente) {
-    let mensaje = `📊 *Detalle de tu Cuenta*\n\n`;
-    mensaje += `Socio: ${socio.nombre} ${socio.apellido}\n`;
-    mensaje += `N° Socio: ${socio.numero_socio}\n`;
-    mensaje += `Cuota mensual: $${socio.monto_cuota?.toLocaleString() || 0}\n\n`;
+async function mostrarDetalleDeuda(socio, telefono, deudaPendiente = []) {
+    try {
+        if (!deudaPendiente.length) deudaPendiente = await getDeudaPendiente(socio.id);
 
-    const pendientes = deudaPendiente.filter(d => d.estado === 'pendiente');
-    const pagados = deudaPendiente.filter(d => d.estado === 'pagado').slice(0, 3);
+        let mensaje = `📊 *Detalle de tu Cuenta*\n\n`;
+        mensaje += `Socio: ${socio.nombre} ${socio.apellido}\n`;
+        mensaje += `N° Socio: ${socio.numero_socio}\n`;
+        mensaje += `Cuota mensual: $${Number(socio.monto_cuota || 0).toLocaleString('es-AR')}\n\n`;
 
-    if (pendientes.length > 0) {
-        mensaje += `⚠️ *Meses Pendientes:*\n`;
-        pendientes.forEach(p => {
-            const [year, month] = p.mes.split('-');
-            const fecha = new Date(year, month - 1);
-            const mesNombre = fecha.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
-            mensaje += `• ${mesNombre} - $${p.monto_cuota?.toLocaleString() || 0}\n`;
-        });
-        mensaje += `\n💰 *Total adeudado: $${(pendientes.length * (socio.monto_cuota || 0)).toLocaleString()}*\n\n`;
+        const pendientes = deudaPendiente.filter(d => d.estado === 'pendiente');
+        const pagados = deudaPendiente.filter(d => d.estado === 'pagado').slice(0, 3);
+
+        if (pendientes.length > 0) {
+            mensaje += `⚠️ *Meses Pendientes:*\n`;
+            pendientes.forEach(d => {
+                mensaje += `• ${d.mes} — $${Number(d.monto_cuota || 0).toLocaleString('es-AR')}\n`;
+            });
+            const total = pendientes.reduce((acc, d) => acc + Number(d.monto_cuota || 0), 0);
+            mensaje += `\n💰 Total adeudado: *$${total.toLocaleString('es-AR')}*\n\n`;
+        } else {
+            mensaje += `✅ No tienes deuda pendiente.\n\n`;
+        }
+
+        if (pagados.length > 0) {
+            mensaje += `🧾 *Últimos pagos registrados:*\n`;
+            pagados.forEach(d => {
+                mensaje += `• ${d.mes} — Pagado\n`;
+            });
+            mensaje += `\n`;
+        }
+
+        mensaje += `Puedes responder:\n`;
+        mensaje += `1️⃣ Para enviar comprobante\n`;
+        mensaje += `3️⃣ Para solicitar prórroga\n`;
+        mensaje += `4️⃣ Para ver métodos de pago`;
+
+        await enviarMensaje(telefono, mensaje);
+    } catch (e) {
+        console.error('Error en mostrarDetalleDeuda:', e);
+        await enviarMensaje(telefono, '❌ Ocurrió un error al obtener el detalle. Intenta nuevamente más tarde.');
     }
-
-    if (pagados.length > 0) {
-        mensaje += `✅ *Últimos pagos registrados:*\n`;
-        pagados.forEach(p => {
-            const [year, month] = p.mes.split('-');
-            const fecha = new Date(year, month - 1);
-            const mesNombre = fecha.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
-            mensaje += `• ${mesNombre} ✓\n`;
-        });
-    }
-
-    mensaje += `\n📱 Responde con cualquier número para volver al menú principal.`;
-
-    await enviarMensaje(telefono, mensaje);
 }
 
 async function mostrarMetodosPago(telefono) {
-    const mensaje = `💳 *Métodos de Pago Disponibles*\n\n` +
-        `🏦 *Transferencia Bancaria:*\n` +
-        `Banco: Banco Ejemplo\n` +
-        `CBU: 0000003100010203050709\n` +
-        `Alias: ASOCIACION.CIVIL\n` +
-        `CUIT: 30-12345678-9\n\n` +
-        `💰 *Mercado Pago:*\n` +
-        `CVU: 0000003100010203050710\n` +
-        `Alias: ASOCIACION.MP\n\n` +
-        `🏢 *Pago en Sede:*\n` +
-        `Efectivo o tarjeta\n` +
-        `Lun-Vie 9:00-17:00\n\n` +
-        `📱 Responde con cualquier número para volver al menú principal.`;
-
-    await enviarMensaje(telefono, mensaje);
+    const info =
+        process.env.PAYMENT_INFO ||
+        (
+            `💳 *Métodos de Pago*\n\n` +
+            `1) Transferencia Bancaria\n` +
+            `• Banco: ${process.env.BANK_NAME || '—'}\n` +
+            `• Alias: ${process.env.BANK_ALIAS || '—'}\n` +
+            `• CBU: ${process.env.BANK_CBU || '—'}\n` +
+            `• Titular: ${process.env.BANK_OWNER || '—'}\n\n` +
+            `2) Mercado Pago\n` +
+            `• CVU: ${process.env.MP_CVU || '—'}\n` +
+            `• Alias: ${process.env.MP_ALIAS || '—'}\n\n` +
+            `📌 Recuerda enviar el comprobante y el mes al que corresponde (YYYY-MM).`
+        );
+    await enviarMensaje(telefono, info);
 }
 
+// Registra un "comprobante" como pago NO verificado para revisión manual
 async function manejarComprobante(socio, telefono, mensaje) {
-    // Aquí registrarías el pago pendiente de verificación
     const numeroLimpio = telefono.replace('whatsapp:', '');
+    try {
+        // Intento simple de extracción de mes en formato YYYY-MM del texto
+        const matchMes = (mensaje || '').match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+        const mes_correspondiente = matchMes ? matchMes[0] : new Date().toISOString().slice(0, 7);
 
-    await enviarMensaje(telefono,
-        '✅ *Comprobante Recibido*\n\n' +
-        'Hemos registrado tu comprobante de pago.\n' +
-        'Será verificado por administración en las próximas 24-48 horas.\n\n' +
-        'Te notificaremos cuando esté confirmado.\n\n' +
-        '📱 Responde con cualquier número para volver al menú principal.'
-    );
+        // Intento simple de extraer número de operación
+        const matchNro = (mensaje || '').match(/(N[°º]\s*|#\s*)([A-Za-z0-9\-]+)/i);
+        const numero_comprobante = matchNro ? matchNro[2] : null;
 
-    await actualizarEstadoConversacion(numeroLimpio, ESTADOS.INICIAL);
+        // Inserta pago con monto 0 y verificado = false (revisión manual)
+        const client = await pool.connect();
+        try {
+            await client.query(
+                `INSERT INTO pagos (socio_id, monto, mes_correspondiente, metodo_pago, numero_comprobante, observaciones, verificado)
+                 VALUES ($1, $2, $3, $4, $5, $6, false)`,
+                [socio.id, 0, mes_correspondiente, 'whatsapp', numero_comprobante, (mensaje || '').trim()]
+            );
+        } finally {
+            client.release();
+        }
+
+        await enviarMensaje(telefono,
+            `✅ *Comprobante recibido*\n\n` +
+            `Mes: ${mes_correspondiente}\n` +
+            `N°/Ref: ${numero_comprobante || '—'}\n\n` +
+            `El equipo de administración lo revisará y, si corresponde, lo validará.`
+        );
+
+        // Vuelve al estado inicial
+        await actualizarEstadoConversacion(numeroLimpio, ESTADOS.INICIAL);
+        // Ofrece menú otra vez
+        const deuda = await getDeudaPendiente(socio.id);
+        await enviarMensaje(telefono, generarMenuPrincipal(socio, deuda));
+    } catch (e) {
+        console.error('Error en manejarComprobante:', e);
+        await enviarMensaje(telefono, '❌ No pudimos registrar el comprobante. Intenta nuevamente más tarde.');
+    }
 }
 
 async function manejarSolicitudProrroga(socio, telefono, mensaje) {
     const numeroLimpio = telefono.replace('whatsapp:', '');
+    try {
+        const solicitudId = await registrarSolicitud(socio.id, 'prorroga', (mensaje || '').trim());
 
-    // Aquí guardarías la solicitud en la base de datos
-    await enviarMensaje(telefono,
-        '📝 *Solicitud Enviada*\n\n' +
-        'Tu solicitud de prórroga ha sido enviada a administración.\n' +
-        'Recibirás una respuesta en las próximas 24-48 horas.\n\n' +
-        '📱 Responde con cualquier número para volver al menú principal.'
-    );
+        await enviarMensaje(telefono,
+            `📝 *Solicitud recibida*\n\n` +
+            `ID: ${solicitudId}\n` +
+            `Gracias por contarnos tu situación. El equipo administrativo te responderá a la brevedad.`
+        );
 
-    await actualizarEstadoConversacion(numeroLimpio, ESTADOS.INICIAL);
+        // Vuelve al estado inicial
+        await actualizarEstadoConversacion(numeroLimpio, ESTADOS.INICIAL);
+        const deuda = await getDeudaPendiente(socio.id);
+        await enviarMensaje(telefono, generarMenuPrincipal(socio, deuda));
+    } catch (e) {
+        console.error('Error en manejarSolicitudProrroga:', e);
+        await enviarMensaje(telefono, '❌ No pudimos registrar la solicitud. Intenta nuevamente.');
+    }
 }
 
+// ---------- Envío de mensajes con Twilio ----------
 async function enviarMensaje(to, body) {
     try {
+        if (!to) throw new Error('Número destino vacío');
+        const from = `whatsapp:${process.env.TWILIO_WHATSAPP_NUMBER}`;
+        const toFormatted = to.startsWith('whatsapp:') ? to : `whatsapp:${to}`;
+
         await client.messages.create({
-            body: body,
-            from: `whatsapp:${process.env.TWILIO_PHONE_NUMBER}`,
-            to: to
+            from,
+            to: toFormatted,
+            body
         });
-    } catch (error) {
-        console.error('Error enviando mensaje:', error);
+    } catch (e) {
+        console.error('Error enviando mensaje de WhatsApp:', e);
     }
 }
 
-// Servir archivos estáticos
-app.use(express.static('public'));
-
-// Rutas para administración (API REST)
-app.get('/api/socios', (req, res) => {
-    const query = `
-        SELECT s.*, c.nombre as categoria_nombre, c.monto_cuota
-        FROM socios s
-        LEFT JOIN categorias c ON s.categoria_id = c.id
-        WHERE s.activo = 1
-        ORDER BY s.apellido, s.nombre
-    `;
-    db.all(query, [], (err, rows) => {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
-        res.json(rows);
-    });
-});
-
-app.post('/api/socios', (req, res) => {
-    const { numero_socio, nombre, apellido, telefono, email, categoria_id } = req.body;
-    const query = `
-        INSERT INTO socios (numero_socio, nombre, apellido, telefono, email, categoria_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-    `;
-    db.run(query, [numero_socio, nombre, apellido, telefono, email, categoria_id], function (err) {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
-        res.json({ id: this.lastID, message: 'Socio creado exitosamente' });
-    });
-});
-
-app.get('/api/categorias', (req, res) => {
-    const query = `SELECT * FROM categorias WHERE activa = 1 ORDER BY nombre`;
-    db.all(query, [], (err, rows) => {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
-        res.json(rows);
-    });
-});
-
-app.get('/api/pagos', (req, res) => {
-    const query = `
-        SELECT p.*, s.nombre || ' ' || s.apellido as socio_nombre
-        FROM pagos p
-        LEFT JOIN socios s ON p.socio_id = s.id
-        ORDER BY p.fecha_pago DESC
-        LIMIT 100
-    `;
-    db.all(query, [], (err, rows) => {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
-        res.json(rows);
-    });
-});
-
-app.post('/api/pagos/:id/verificar', (req, res) => {
-    const pagoId = req.params.id;
-    const query = `UPDATE pagos SET verificado = 1 WHERE id = ?`;
-    db.run(query, [pagoId], function (err) {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
-        res.json({ message: 'Pago verificado exitosamente' });
-    });
-});
-
-app.post('/api/socios/:id/recordatorio', async (req, res) => {
+// ---------- Arranque del servidor ----------
+(async () => {
     try {
-        const socioId = req.params.id;
-        const socio = await getSocioPorId(socioId);
-
-        if (!socio) {
-            return res.status(404).json({ error: 'Socio no encontrado' });
-        }
-
-        const deudaPendiente = await getDeudaPendiente(socioId);
-        const menuPrincipal = generarMenuPrincipal(socio, deudaPendiente);
-
-        await enviarMensaje(`whatsapp:${socio.telefono}`, menuPrincipal);
-
-        res.json({ message: 'Recordatorio enviado exitosamente' });
-    } catch (error) {
-        console.error('Error enviando recordatorio:', error);
-        res.status(500).json({ error: 'Error enviando recordatorio' });
-    }
-});
-
-app.get('/api/stats', async (req, res) => {
-    try {
-        const stats = await getEstadisticasGenerales();
-        res.json(stats);
-    } catch (error) {
-        console.error('Error obteniendo estadísticas:', error);
-        res.status(500).json({ error: 'Error obteniendo estadísticas' });
-    }
-});
-
-// Función auxiliar para obtener socio por ID
-function getSocioPorId(socioId) {
-    return new Promise((resolve, reject) => {
-        const query = `
-            SELECT s.*, c.nombre as categoria_nombre, c.monto_cuota
-            FROM socios s
-            LEFT JOIN categorias c ON s.categoria_id = c.id
-            WHERE s.id = ? AND s.activo = 1
-        `;
-        db.get(query, [socioId], (err, row) => {
-            if (err) reject(err);
-            else resolve(row);
+        await initializeDatabase();
+        const PORT = process.env.PORT || 3000;
+        app.listen(PORT, () => {
+            console.log(`🚀 Servidor escuchando en http://localhost:${PORT}`);
         });
-    });
-}
-
-// Función para obtener estadísticas generales
-function getEstadisticasGenerales() {
-    return new Promise((resolve, reject) => {
-        const queries = {
-            totalSocios: `SELECT COUNT(*) as count FROM socios WHERE activo = 1`,
-            recaudacionMes: `
-                SELECT COALESCE(SUM(monto), 0) as total 
-                FROM pagos 
-                WHERE strftime('%Y-%m', fecha_pago) = strftime('%Y-%m', 'now')
-                AND verificado = 1
-            `,
-            pagosPendientes: `
-                SELECT COUNT(*) as count 
-                FROM pagos 
-                WHERE verificado = 0
-            `
-        };
-
-        Promise.all([
-            new Promise((res, rej) => {
-                db.get(queries.totalSocios, [], (err, row) => {
-                    if (err) rej(err);
-                    else res(row.count);
-                });
-            }),
-            new Promise((res, rej) => {
-                db.get(queries.recaudacionMes, [], (err, row) => {
-                    if (err) rej(err);
-                    else res(row.total);
-                });
-            }),
-            new Promise((res, rej) => {
-                db.get(queries.pagosPendientes, [], (err, row) => {
-                    if (err) rej(err);
-                    else res(row.count);
-                });
-            })
-        ]).then(([totalSocios, recaudacionMes, pagosPendientes]) => {
-            resolve({
-                totalSocios,
-                recaudacionMes,
-                pagosPendientes,
-                sociosAlDia: Math.floor(totalSocios * 0.7), // Estimación
-                sociosAtrasados: Math.floor(totalSocios * 0.3) // Estimación
-            });
-        }).catch(reject);
-    });
-}
-
-// Inicializar servidor
-const PORT = process.env.PORT || 3000;
-
-initializeDatabase();
-
-app.listen(PORT, () => {
-    console.log(`🚀 Bot de WhatsApp corriendo en puerto ${PORT}`);
-    console.log(`📱 Webhook URL: http://localhost:${PORT}/webhook`);
-});
-
-module.exports = { app, db };
+    } catch (e) {
+        console.error('No se pudo iniciar la app:', e);
+        process.exit(1);
+    }
+})();
